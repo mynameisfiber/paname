@@ -20,6 +20,9 @@ METRICS = {
     "AP": lambda labels, predictions: average_precision(labels, predictions, random_state=0),
 }
 
+# The same metrics, as (name, callable) tuples accepted by MIAResult.
+METRICS_LIST = list(METRICS.items())
+
 
 @pytest.fixture(name="mia_labels_predictions")
 def fixture_mia_labels_predictions():
@@ -39,18 +42,18 @@ def test_default_metrics(mia_labels_predictions):
 def test_build_mia_metrics_default():
     """build_mia_metrics() gives the AUC and the TPR at each default FPR, with the expected names"""
 
-    assert set(build_mia_metrics()) == {"AUC", "TPR@1%", "TPR@0.01%"}
+    assert set(a.name for a in build_mia_metrics()) == {"AUC", "TPR@1%", "TPR@0.01%"}
 
 
 def test_build_mia_metrics_custom_fprs():
     """One TPR metric per given FPR, named after the FPR in percent"""
 
-    assert set(build_mia_metrics([0.05, 2e-3])) == {"AUC", "TPR@5%", "TPR@0.2%"}
-    metrics = build_mia_metrics([0.05, 0.01])
+    assert set(a.name for a in build_mia_metrics([0.05, 2e-3])) == {"AUC", "TPR@5%", "TPR@0.2%"}
+    analyses = build_mia_metrics([0.05, 0.01])
     labels = [True] * 10 + [False] * 300  # 300 non-members >= 1/fpr of both FPRs
     predictions = list(range(310))
-    for metric in (metrics["TPR@5%"], metrics["TPR@1%"]):
-        tpr, std_error, p_value = metric(labels, predictions)
+    for analysis in (a for a in analyses if a.name in {"TPR@5%", "TPR@1%"}):
+        tpr, std_error, p_value = analysis.retarget(labels, predictions).result().values()
         assert all(math.isfinite(value) for value in (tpr, std_error, p_value))
 
 
@@ -152,13 +155,27 @@ def test_mia_result_tpr_fprs():
     assert math.isfinite(result.metrics["TPR@5%"])
 
 
+def test_mia_result_accepts_analysis_objects(mia_labels_predictions):
+    """MIAResult accepts a list of Analysis objects, keyed by analysis name"""
+
+    from paname.metrics.analysis import RocAUC, TprAtFpr
+
+    labels, predictions = mia_labels_predictions
+    result = MIAResult(labels, predictions, metrics=[RocAUC(), TprAtFpr(0.2)])
+
+    assert set(result.keys()) == {"AUC", "TPR@20%"}
+    assert set(result.metrics) == {"AUC", "TPR@20%"}
+    assert result["AUC"].name == "AUC"
+    assert pytest.approx(roc_auc(labels, predictions)[0], abs=1e-4) == result.metrics["AUC"]
+
+
 def test_mia_result_metrics_and_tpr_fprs_conflict():
     """Providing both metrics and tpr_fprs is ambiguous and rejected"""
 
     labels = [True] * 10 + [False] * 300
     predictions = list(range(310))
     with pytest.raises(ValueError, match="not both"):
-        MIAResult(labels, predictions, metrics={"AUC": roc_auc}, tpr_fprs=[0.05])
+        MIAResult(labels, predictions, metrics=[("AUC", roc_auc)], tpr_fprs=[0.05])
 
 
 def test_average_precision(mia_labels_predictions):
@@ -178,7 +195,7 @@ def test_to_csv(tmp_path, mia_labels_predictions):
     """Check that writing MIA metrics and results to a CSV file works as intended"""
 
     labels, predictions = mia_labels_predictions
-    result = MIAResult(labels, predictions, metrics=METRICS)
+    result = MIAResult(labels, predictions, metrics=METRICS_LIST)
     file_path_results = tmp_path / "results.csv"
     file_path_metrics = tmp_path / "metrics.csv"
     result.to_csv(file_path_metrics=str(file_path_metrics), file_path_results=str(file_path_results))
@@ -206,7 +223,7 @@ def test_to_csv_metrics_only(tmp_path, mia_labels_predictions):
     """Check that writing only MIA metrics to a CSV file works as intended"""
 
     labels, predictions = mia_labels_predictions
-    result = MIAResult(labels, predictions, metrics=METRICS)
+    result = MIAResult(labels, predictions, metrics=METRICS_LIST)
     file_path = tmp_path / "results.csv"
     result.to_csv(file_path_metrics=str(file_path))
     content = file_path.read_text().split("\n")[1:-1]
@@ -222,7 +239,7 @@ def test_to_json(tmp_path, mia_labels_predictions):
     """Check that writing MIA metrics and results to a JSON file works as intended"""
 
     labels, predictions = mia_labels_predictions
-    result = MIAResult(labels, predictions, metrics=METRICS)
+    result = MIAResult(labels, predictions, metrics=METRICS_LIST)
     file_path = tmp_path / "results.json"
     result.to_json(str(file_path), write_results=True)
 
@@ -251,7 +268,7 @@ def test_to_json_metrics_only(tmp_path, mia_labels_predictions):
     """Check that writing only MIA metrics to a JSON file works as intended"""
 
     labels, predictions = mia_labels_predictions
-    result = MIAResult(labels, predictions, metrics=METRICS)
+    result = MIAResult(labels, predictions, metrics=METRICS_LIST)
     file_path = tmp_path / "results.json"
     result.to_json(str(file_path))
     content = file_path.read_text()

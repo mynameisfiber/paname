@@ -6,35 +6,31 @@
 
 import csv
 from collections.abc import Iterable, Sequence
-from typing import Self
+from typing import Any, Self
 
-from paname.metrics.base import ExtractionTechniqueResults
-from paname.metrics.metrics import roc_auc, tpr_at_fpr
+from paname.metrics.analysis import Analysis, RocAUC, SingleMetricAnalysis, TprAtFpr
+from paname.metrics.base import Results
 
 
 # False positive rates of the TPR metrics computed by default
 DEFAULT_TPR_FPRS: list[float] = [1e-2, 1e-4]
 
 
-def format_tpr_fpr(fpr: float) -> str:
-    """Formats a false positive rate as the percentage written in the metric name
-    (e.g. ``1`` for 1%, ``0.01`` for 0.01%)."""
-    return f"{fpr * 100:.10f}".rstrip("0").rstrip(".")
-
-
-def build_mia_metrics(tpr_fprs: Sequence[float] | None = None) -> dict:
+def build_mia_metrics(tpr_fprs: Sequence[float] | None = None) -> list[SingleMetricAnalysis]:
     """Builds the MIA metrics: the AUC and the TPR at each given false positive rate.
 
     Parameters
     ----------
     tpr_fprs : sequence of floats, default=None
-        False positive rates at which the TPR is computed; one ``"TPR@{fpr}%"`` metric per value.
+        False positive rates at which the TPR is computed; one ``"TPR@{fpr}%"`` analysis per value.
         If set to ``None``, ``DEFAULT_TPR_FPRS`` is used.
 
     Returns
     -------
-    metrics : dict
-        Metric name -> callable, as expected by :class:`MIAResult`.
+    analyses : list[SingleMetricAnalysis]
+        The metric analyses to compute, as unbound thin analyses (e.g. :class:`RocAUC` and
+        :class:`TprAtFpr`). A :class:`~paname.metrics.mia.MIAResult` binds them to the
+        membership labels and scores of the evaluation.
 
     Raises
     ------
@@ -48,19 +44,47 @@ def build_mia_metrics(tpr_fprs: Sequence[float] | None = None) -> dict:
     for fpr in fprs:
         if not 0 < fpr < 1:
             raise ValueError(f"Each TPR false positive rate should be strictly between 0 and 1; got {fpr}")
-    names = [f"TPR@{format_tpr_fpr(fpr)}%" for fpr in fprs]
+    analyses: list[SingleMetricAnalysis] = [RocAUC()]
+    analyses += [TprAtFpr(fpr) for fpr in fprs]
+    names = [analysis.name for analysis in analyses]
     if len(set(names)) != len(names):
         raise ValueError(f"The TPR false positive rates should give distinct metric names; got {names}")
-    metrics: dict = {"AUC": roc_auc}
-    for name, fpr in zip(names, fprs, strict=True):
-        metrics[name] = lambda labels, predictions, fpr=fpr: tpr_at_fpr(labels, predictions, fpr=fpr, random_state=0)
-    return metrics
+    return analyses
 
 
-DEFAULT_METRICS = build_mia_metrics()
+# Default metrics of an MIAResult, as unbound thin analyses (see build_mia_metrics).
+DEFAULT_METRICS: list[SingleMetricAnalysis] = build_mia_metrics()
 
 
-class MIAResult(ExtractionTechniqueResults):
+def _to_analysis(item: Any, membership: Iterable[bool], mia_scores: Iterable[float]) -> Analysis:
+    """Coerces a collection element into a thin analysis bound to the given inputs.
+
+    Parameters
+    ----------
+    item : Analysis or (name, callable)
+        Either an :class:`~paname.metrics.analysis.Analysis` object (a `SingleMetricAnalysis`
+        is re-bound to ``membership``/``mia_scores``; a composite analysis is returned as-is),
+        or a ``(name, callable)`` tuple being wrapped into a
+        :class:`~paname.metrics.analysis.SingleMetricAnalysis`.
+    membership : array-like
+        Membership labels of the target samples.
+    mia_scores : array-like
+        Membership scores of the target samples.
+
+    Returns
+    -------
+    analysis : Analysis
+        A thin analysis whose metric is ready to be evaluated on ``membership`` and ``mia_scores``.
+    """
+    if isinstance(item, Analysis):
+        if isinstance(item, SingleMetricAnalysis):
+            return item.retarget(membership, mia_scores)
+        return item
+    name, metric = item
+    return SingleMetricAnalysis(name, metric, membership, mia_scores)
+
+
+class MIAResult(Results):
     """Handles the computation, storing, and export of MIA results and
     performance metrics for MIAs.
 
@@ -72,21 +96,29 @@ class MIAResult(ExtractionTechniqueResults):
     mia_scores : array-like of shape (n_samples,), dtype=floating
         Membership scores of the target samples (a higher score means a higher
         likelihood of being a member of the training set).
-    metrics : dict, default=None
-        Performance metrics to compute.
-        Keys are strings containing the names of the metrics; the corresponding
-        values are callables implementing the metrics.
-        Each callable must take two arguments: the membership labels
-        (``membership``) and the membership scores (``mia_scores``).
-        If set to ``None``, the default metrics are used: the AUC and the TPR at each FPR of
-        ``tpr_fprs`` (see :func:`build_mia_metrics`).
+    metrics : sequence of Analysis or (name, callable) tuples, default=None
+        Performance metrics to compute. Each element is either:
+
+        - an :class:`~paname.metrics.analysis.Analysis` object (e.g. one returned by
+          :func:`build_mia_metrics`, or a thin analysis such as
+          :class:`~paname.metrics.analysis.RocAUC`); or
+        - a ``(name, callable)`` tuple, where the callable implements a scikit-learn-style
+          metric function taking two arguments: the membership labels (``membership``) and the
+          membership scores (``mia_scores``). Such tuples are wrapped in a
+          :class:`~paname.metrics.analysis.SingleMetricAnalysis`.
+
+        The analysis ``name`` is used for the accounting of :class:`MIAResult` (the keys of its
+        ``metrics``, ``standard_errors`` and ``p_values`` maps).
+
+        If set to ``None``, the default metrics are used: the analyses returned by
+        :func:`build_mia_metrics` for ``tpr_fprs``.
 
         Note: a TPR at a given FPR is only measurable if ``membership`` contains at least 1 / FPR
         non-members; otherwise its value, standard error and p-value are ``nan`` and a warning is
         emitted (see :func:`~paname.metrics.metrics.tpr_at_fpr`).
     tpr_fprs : sequence of floats, default=None
         False positive rates at which the TPR metrics are computed when ``metrics`` is set to
-        ``None`` (one ``"TPR@{fpr}%"`` metric per value, plus the AUC). If set to ``None``,
+        ``None`` (a ``"TPR@{fpr}%"`` analysis per value, plus the AUC). If set to ``None``,
         ``DEFAULT_TPR_FPRS`` is used.
 
     Raises
@@ -97,6 +129,8 @@ class MIAResult(ExtractionTechniqueResults):
 
     Attributes
     ----------
+    analyses : dict
+        The per-metric :class:`~paname.metrics.analysis.Analysis` objects, keyed by metric name.
     metrics : dict
         Performance metrics, stored as a metric_name -> metric_value map.
     standard_errors : dict
@@ -111,19 +145,24 @@ class MIAResult(ExtractionTechniqueResults):
         self: Self,
         membership: Iterable[bool],
         mia_scores: Iterable[float],
-        metrics: dict | None = None,
+        metrics: Sequence[Any] | None = None,
         tpr_fprs: Sequence[float] | None = None,
     ):
         super().__init__()
         if metrics is not None and tpr_fprs is not None:
-            raise ValueError("Provide either the 'metrics' dictionary or 'tpr_fprs', not both.")
+            raise ValueError("Provide either the 'metrics' sequence or 'tpr_fprs', not both.")
         if metrics is None:
             metrics = build_mia_metrics(tpr_fprs)
         self.results = {"mia_scores": list(mia_scores), "membership": list(membership)}
-        metrics_tuples = {name: metric(membership, mia_scores) for name, metric in metrics.items()}
-        self.metrics = {name: value for name, (value, _, _) in metrics_tuples.items()}
-        self.standard_errors = {name: std_error for name, (_, std_error, _) in metrics_tuples.items()}
-        self.p_values = {name: p_value for name, (_, _, p_value) in metrics_tuples.items()}
+        for item in metrics:
+            analysis = _to_analysis(item, membership, mia_scores)
+            self.analyses[analysis.name] = analysis
+            # Eagerly evaluate (emits the measurability warnings at construction) and cache
+            analysis.result()
+        # Backward-compatible scalar views derived from the analyses, keyed by analysis name
+        self.metrics = {name: analysis.value for name, analysis in self.analyses.items()}
+        self.standard_errors = {name: analysis.standard_error for name, analysis in self.analyses.items()}
+        self.p_values = {name: analysis.p_value for name, analysis in self.analyses.items()}
 
     def _json_preprocessed_results(self: Self) -> dict:
         """Returns the raw results as a JSON-serializable dictionary.

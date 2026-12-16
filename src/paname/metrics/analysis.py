@@ -1,0 +1,202 @@
+# SPDX-FileCopyrightText: 2026 PANAME Consortium (ANSSI, CNIL, Inria and PEReN)
+#
+# SPDX-License-Identifier: MIT
+
+"""Analysis objects: per-metric (or per-question) computed results.
+
+An :class:`Analysis` is the first-class unit of a computation's output (issue #828). It
+wraps one or more *underlying* metric functions — which stay stateless, scikit-learn-style
+functions — and exposes the full set of its computed results through
+:meth:`Analysis.result`, computing lazily and caching. Thin analyses wrap a single metric
+function; thorough analyses (to come) gather several computed results about one question.
+
+Concrete analyses here:
+    - :class:`SingleMetricAnalysis` — thin wrapper around any metric function;
+    - :class:`RocAUC`, :class:`TprAtFpr` — convenience thin analyses over the MIA metrics.
+"""
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from typing import Any
+
+from paname.metrics.metrics import roc_auc, tpr_at_fpr
+
+
+# Sentinel marking that an analysis has not been computed yet.
+_UNSET: Any = object()
+
+
+class Analysis(ABC):
+    """Base class for a single computed analysis of an extraction technique.
+
+    An analysis produces a (possibly nested) dictionary of computed values. Scalar metric
+    results follow a conventional shape: when the analysis reports a single headline value
+    it stores it under the ``"value"`` key, with optional ``"standard_error"`` and
+    ``"p_value"`` keys. Thin analyses therefore expose convenient ``.value``,
+    ``.standard_error`` and ``.p_value`` accessors; richer analyses that have no single
+    headline value make those accessors raise a :class:`KeyError` pointing to
+    :meth:`result`.
+
+    Rendering to report text and figures is delegated to render mixins. The methods
+    :meth:`describe` and :meth:`render_figure` are *stubs* defined here and implemented in
+    the report work of issues #833 / #824.
+    """
+
+    _name: str
+
+    @property
+    def name(self) -> str:
+        """The name of this analysis, i.e. its key within a :class:`~paname.metrics.base.Results`."""
+        return self._name
+
+    @abstractmethod
+    def result(self) -> dict:
+        """Compute (if not already cached) and return this analysis's full results.
+
+        Returns
+        -------
+        result : dict
+            The computed results of this analysis, as a (possibly nested) dictionary.
+        """
+
+    def __getitem__(self, key: str) -> Any:
+        """Returns a single entry of :meth:`result`."""
+        return self.result()[key]
+
+    def _scalar(self, key: str) -> Any:
+        result = self.result()
+        if key not in result:
+            raise KeyError(
+                f"{type(self).__name__} has no {key!r}: use .result() and .__getitem__ "
+                "to access its (possibly multiple) results."
+            )
+        return result[key]
+
+    @property
+    def value(self) -> Any:
+        """The headline scalar value of this analysis, if it has one."""
+        return self._scalar("value")
+
+    @property
+    def standard_error(self) -> Any:
+        """The standard error of this analysis's headline value, if reported."""
+        return self._scalar("standard_error")
+
+    @property
+    def p_value(self) -> Any:
+        """The p-value of this analysis's headline value, if reported."""
+        return self._scalar("p_value")
+
+    # Render mixins — STUBBED. Implemented in #833 / #824 (report blocks and templates).
+    def describe(self, lexicon: Any) -> str:
+        """Returns the localized description of this analysis (report mixin stub)."""
+        raise NotImplementedError("Render mixins are implemented in issue #833 / #824.")
+
+    def render_figure(self, results: Any, path: Any, lexicon: Any) -> Any:
+        """Renders this analysis's figure into ``path`` (report mixin stub)."""
+        raise NotImplementedError("Render mixins are implemented in issue #833 / #824.")
+
+
+class SingleMetricAnalysis(Analysis):
+    """A thin analysis wrapping a single (scikit-learn-style) metric function.
+
+    The wrapped callable is invoked with the positional and keyword arguments given at
+    construction and may return either:
+
+    - a ``(value, standard_error, p_value)`` triple, in which case the result dict carries
+      all three keys; or
+    - any other single value, stored under the ``"value"`` key.
+
+    Parameters
+    ----------
+    name : str
+        Name of this analysis (its key within a :class:`~paname.metrics.base.Results`).
+    metric : Callable
+        The underlying metric function. It stays a plain function; this analysis only
+        wraps it and caches its output.
+    *args, **kwargs
+        Positional and keyword arguments passed to ``metric``.
+
+    Attributes
+    ----------
+    result : dict
+        ``{"value": ..., "standard_error": ..., "p_value": ...}`` when ``metric`` returns a
+        triple, otherwise ``{"value": value}``. Computed on first access and cached.
+    """
+
+    def __init__(self: "SingleMetricAnalysis", name: str, metric: Callable, *args: Any, **kwargs: Any):
+        self._name = name
+        self._metric = metric
+        self._args = args
+        self._kwargs = kwargs
+        self._cached = _UNSET
+
+    def result(self: "SingleMetricAnalysis") -> dict:
+        if self._cached is _UNSET:
+            value = self._metric(*self._args, **self._kwargs)
+            if isinstance(value, tuple) and len(value) == 3:
+                self._cached = {
+                    "value": value[0],
+                    "standard_error": value[1],
+                    "p_value": value[2],
+                }
+            else:
+                self._cached = {"value": value}
+        return self._cached
+
+    def retarget(self: "SingleMetricAnalysis", *args: Any, **kwargs: Any) -> "SingleMetricAnalysis":
+        """Returns a new :class:`SingleMetricAnalysis` over the same metric and the given inputs.
+
+        This lets a :class:`~paname.metrics.base.Results` take a metric *specification* (e.g.
+        one returned by :func:`~paname.metrics.mia.build_mia_metrics`) and bind it to the raw
+        inputs of the evaluation (e.g. the membership labels and scores).
+        """
+        return SingleMetricAnalysis(self._name, self._metric, *args, **kwargs)
+
+
+def format_tpr_fpr(fpr: float) -> str:
+    """Formats a false positive rate as the percentage written in a TPR metric name
+    (e.g. ``1`` for 1%, ``0.01`` for 0.01%)."""
+    return f"{fpr * 100:.10f}".rstrip("0").rstrip(".")
+
+
+class RocAUC(SingleMetricAnalysis):
+    """Thin analysis over the area under the ROC curve (``metrics.roc_auc``).
+
+    Parameters
+    ----------
+    *args, **kwargs
+        Arguments forwarded to :func:`~paname.metrics.metrics.roc_auc` (e.g. ``y_true`` and
+        ``y_score`` positionally). ``name`` may be passed as a keyword argument to override
+        the default ``"AUC"``.
+    """
+
+    def __init__(self: "RocAUC", *args: Any, **kwargs: Any):
+        super().__init__(kwargs.pop("name", "AUC"), roc_auc, *args, **kwargs)
+
+
+class TprAtFpr(SingleMetricAnalysis):
+    """Thin analysis over the true positive rate at a fixed false positive rate
+    (``metrics.tpr_at_fpr``).
+
+    Parameters
+    ----------
+    fpr : float
+        False positive rate at which the TPR is computed, strictly between 0 and 1.
+    *args, **kwargs
+        Positional and keyword arguments forwarded to
+        :func:`~paname.metrics.metrics.tpr_at_fpr` (e.g. ``y_true`` and ``y_score``
+        positionally).
+    name : str, optional
+        Name of the analysis. Defaults to ``"TPR@{fpr}%"``.
+    """
+
+    def __init__(self: "TprAtFpr", fpr: float, *args: Any, **kwargs: Any):
+        name = kwargs.pop("name", None)
+        if name is None:
+            name = f"TPR@{format_tpr_fpr(fpr)}%"
+
+        def metric(y_true, y_score):
+            return tpr_at_fpr(y_true, y_score, fpr=fpr, random_state=0)
+
+        super().__init__(name, metric, *args, **kwargs)

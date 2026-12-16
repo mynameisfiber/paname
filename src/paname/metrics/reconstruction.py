@@ -15,7 +15,7 @@ from typing import Any, Generic, Self
 import numpy as np
 
 from paname.io.dataset import DataloaderBuilder, PanameDataset, raise_if_non_deterministic_dataloader
-from paname.metrics.base import ExtractionTechniqueResults
+from paname.metrics.base import Results
 from paname.metrics.metrics import (
     precision_count_curve,
     precision_count_delta_curve,
@@ -37,7 +37,7 @@ DEFAULT_METRICS = {
 
 # TODO: the ground truth dataset does not need to contain non members, it could be a simple arrow dataset
 # rather than a PanameDataset. Similarly, the reconstructed dataset does not need a membership column (assumed at 0).
-class ReconstructionResult(ExtractionTechniqueResults, Generic[BatchT]):
+class ReconstructionResult(Results, Generic[BatchT]):
     """Handles the computation, storing, and export of results and performance metrics
     for reconstruction attacks.
 
