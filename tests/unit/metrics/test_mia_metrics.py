@@ -53,7 +53,8 @@ def test_build_mia_metrics_custom_fprs():
     labels = [True] * 10 + [False] * 300  # 300 non-members >= 1/fpr of both FPRs
     predictions = list(range(310))
     for analysis in (a for a in analyses if a.name in {"TPR@5%", "TPR@1%"}):
-        tpr, std_error, p_value = analysis.retarget(labels, predictions).result().values()
+        analysis.fit(labels, predictions)
+        tpr, std_error, p_value = analysis.result().values()
         assert all(math.isfinite(value) for value in (tpr, std_error, p_value))
 
 

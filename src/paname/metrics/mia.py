@@ -56,34 +56,6 @@ def build_mia_metrics(tpr_fprs: Sequence[float] | None = None) -> list[SingleMet
 DEFAULT_METRICS: list[SingleMetricAnalysis] = build_mia_metrics()
 
 
-def _to_analysis(item: Any, membership: Iterable[bool], mia_scores: Iterable[float]) -> Analysis:
-    """Coerces a collection element into a thin analysis bound to the given inputs.
-
-    Parameters
-    ----------
-    item : Analysis or (name, callable)
-        Either an :class:`~paname.metrics.analysis.Analysis` object (a `SingleMetricAnalysis`
-        is re-bound to ``membership``/``mia_scores``; a composite analysis is returned as-is),
-        or a ``(name, callable)`` tuple being wrapped into a
-        :class:`~paname.metrics.analysis.SingleMetricAnalysis`.
-    membership : array-like
-        Membership labels of the target samples.
-    mia_scores : array-like
-        Membership scores of the target samples.
-
-    Returns
-    -------
-    analysis : Analysis
-        A thin analysis whose metric is ready to be evaluated on ``membership`` and ``mia_scores``.
-    """
-    if isinstance(item, Analysis):
-        if isinstance(item, SingleMetricAnalysis):
-            return item.retarget(membership, mia_scores)
-        return item
-    name, metric = item
-    return SingleMetricAnalysis(name, metric, membership, mia_scores)
-
-
 class MIAResult(Results):
     """Handles the computation, storing, and export of MIA results and
     performance metrics for MIAs.
@@ -155,10 +127,10 @@ class MIAResult(Results):
             metrics = build_mia_metrics(tpr_fprs)
         self.results = {"mia_scores": list(mia_scores), "membership": list(membership)}
         for item in metrics:
-            analysis = _to_analysis(item, membership, mia_scores)
+            analysis = item if isinstance(item, Analysis) else SingleMetricAnalysis(*item)
+            # Bind the inputs, compute the analysis and cache its result (eager evaluation).
+            analysis.fit(membership, mia_scores)
             self.analyses[analysis.name] = analysis
-            # Eagerly evaluate (emits the measurability warnings at construction) and cache
-            analysis.result()
         # Backward-compatible scalar views derived from the analyses, keyed by analysis name
         self.metrics = {name: analysis.value for name, analysis in self.analyses.items()}
         self.standard_errors = {name: analysis.standard_error for name, analysis in self.analyses.items()}

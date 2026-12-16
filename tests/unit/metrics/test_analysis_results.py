@@ -28,7 +28,8 @@ def test_single_metric_analysis_triple(mia_arrays):
     """A metric returning a (value, se, p) triple populates value/standard_error/p_value."""
     labels, scores = mia_arrays
 
-    analysis = SingleMetricAnalysis("AUC", _dummy_triple_metric, labels, scores)
+    analysis = SingleMetricAnalysis("AUC", _dummy_triple_metric)
+    analysis.fit(labels, scores)
 
     assert analysis.name == "AUC"
     assert analysis.value == 1.0
@@ -42,7 +43,8 @@ def test_single_metric_analysis_scalar(mia_arrays):
     """A metric returning a bare scalar populates only the value key."""
     labels, scores = mia_arrays
 
-    analysis = SingleMetricAnalysis("n", len, labels)
+    analysis = SingleMetricAnalysis("n", len)
+    analysis.fit(labels)
 
     assert analysis.value == len(labels)
     with pytest.raises(KeyError):
@@ -50,7 +52,7 @@ def test_single_metric_analysis_scalar(mia_arrays):
 
 
 def test_single_metric_analysis_caches(mia_arrays):
-    """result() computes the metric once and caches the output."""
+    """fit() computes the metric once and caches the output."""
     labels, scores = mia_arrays
     calls = {"count": 0}
 
@@ -58,7 +60,8 @@ def test_single_metric_analysis_caches(mia_arrays):
         calls["count"] += 1
         return _dummy_triple_metric(labels, scores)
 
-    analysis = SingleMetricAnalysis("AUC", counting_metric, labels, scores)
+    analysis = SingleMetricAnalysis("AUC", counting_metric)
+    analysis.fit(labels, scores)
 
     analysis.result()
     analysis.result()
@@ -71,11 +74,21 @@ def test_single_metric_analysis_accepts_keyword_arguments(mia_arrays):
     """Keyword arguments are forwarded to the wrapped metric function."""
     labels, scores = mia_arrays
 
-    analysis = SingleMetricAnalysis(
-        "scaled", lambda labels, scores, factor: factor * sum(labels), labels, scores, factor=3
-    )
+    analysis = SingleMetricAnalysis("scaled", lambda labels, scores, factor: factor * sum(labels))
+    analysis.fit(labels, scores, factor=3)
 
     assert analysis.value == 3 * sum(labels)
+
+
+def test_single_metric_analysis_unfitted_raises():
+    """Reading the results of an unfitted analysis raises a pointed error."""
+    analysis = SingleMetricAnalysis("AUC", _dummy_triple_metric)
+
+    with pytest.raises(RuntimeError, match="not been fitted"):
+        _ = analysis.result()
+
+    analysis.fit([0, 1, 0], [0.1, 0.9, 0.5])
+    assert analysis.value == 1.0
 
 
 # --------------------------------------------------------------------------------------
@@ -87,10 +100,11 @@ def test_analysis_missing_scalar_raises_clear_error():
     """A thorough analysis with no 'value' key makes .value raise a pointed KeyError."""
 
     class Composite(Analysis):
-        def result(self):
-            return {"precision": 0.5, "count": 7}
+        def fit(self):
+            self._cached = {"precision": 0.5, "count": 7}
 
     analysis = Composite()
+    analysis.fit()
 
     with pytest.raises(KeyError) as excinfo:
         _ = analysis.value
@@ -101,15 +115,14 @@ def test_analysis_missing_scalar_raises_clear_error():
 
 
 def test_analysis_is_abstract():
-    """Analysis is abstract: it cannot be instantiated without a result() implementation."""
+    """Analysis is abstract: it cannot be instantiated without a fit() implementation."""
     with pytest.raises(TypeError):
         Analysis()  # type: ignore[abstract]
 
 
 def test_analysis_render_mixins_stubbed():
     """The render mixins raise NotImplementedError (implemented in #833 / #824)."""
-    labels, scores = [0, 1, 0], [0.1, 0.9, 0.5]
-    analysis = RocAUC(labels, scores)
+    analysis = RocAUC()
 
     with pytest.raises(NotImplementedError):
         analysis.describe(object())
@@ -127,7 +140,8 @@ def test_roc_auc(mia_arrays):
     labels, scores = mia_arrays
     from paname.metrics.metrics import roc_auc
 
-    analysis = RocAUC(labels, scores)
+    analysis = RocAUC()
+    analysis.fit(labels, scores)
 
     assert analysis.name == "AUC"
     assert analysis.value == pytest.approx(roc_auc(labels, scores)[0])
@@ -138,7 +152,8 @@ def test_tpr_at_fpr(mia_arrays):
     labels, scores = mia_arrays
     from paname.metrics.metrics import tpr_at_fpr
 
-    analysis = TprAtFpr(0.2, labels, scores)
+    analysis = TprAtFpr(0.2)
+    analysis.fit(labels, scores)
 
     expected = tpr_at_fpr(labels, scores, fpr=0.2, random_state=0)[0]
     assert analysis.name == "TPR@20%"
@@ -149,7 +164,8 @@ def test_tpr_at_fpr_custom_name(mia_arrays):
     """TprAtFpr honours an explicit name."""
     labels, scores = mia_arrays
 
-    analysis = TprAtFpr(0.2, labels, scores, name="Custom")
+    analysis = TprAtFpr(0.2, name="Custom")
+    analysis.fit(labels, scores)
 
     assert analysis.name == "Custom"
 
@@ -186,18 +202,23 @@ def _dummy_triple_metric(labels, scores):
 def _make_results(mia_arrays, with_extra_scalar=True, with_composite=True):
     labels, scores = mia_arrays
     analyses: dict[str, Analysis] = {
-        "AUC": SingleMetricAnalysis("AUC", _dummy_triple_metric, labels, scores),
-        "TPR@20%": SingleMetricAnalysis("TPR@20%", _dummy_triple_metric, labels, scores),
+        "AUC": SingleMetricAnalysis("AUC", _dummy_triple_metric),
+        "TPR@20%": SingleMetricAnalysis("TPR@20%", _dummy_triple_metric),
     }
 
     class _Composite(Analysis):
-        def result(self):
-            return {"precision": 0.4, "count": 3}
+        def fit(self):
+            self._cached = {"precision": 0.4, "count": 3}
 
     if with_extra_scalar:
-        analyses["Extra"] = SingleMetricAnalysis("Extra", _dummy_scalar, labels, scores)
+        analyses["Extra"] = SingleMetricAnalysis("Extra", _dummy_scalar)
     if with_composite:
         analyses["Composite"] = _Composite()
+    for analysis in analyses.values():
+        if isinstance(analysis, SingleMetricAnalysis):
+            analysis.fit(labels, scores)
+        else:
+            analysis.fit()
     return _DummyResults(analyses)
 
 
