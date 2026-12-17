@@ -134,6 +134,7 @@ Issue and PR labels fall into two families.
 - `Tests` : specific to the test suite
 - `optimization` : optimizing existing code
 - `ML-Ops` : data flows and model lifecycle
+- `CI/CD` : continuous integration and deployment 
 - `Needs Research` : open questions still need answering
 - `Nice to Have` : low priority, optional work
 - `API Change` : the implementation changes a public API
